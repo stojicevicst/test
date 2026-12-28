@@ -43,6 +43,14 @@ namespace GeoGame.Core.Tests
         }
 
         [Test]
+        public void OffsetMeters_OneHundredMetersNorth_IsAboutOneHundredMeters()
+        {
+            var origin = new GeoCoordinate(37.774929, -122.419416, DateTime.UtcNow);
+            var north = GeoProjection.OffsetMeters(origin, 0.0, 100.0);
+            Assert.AreEqual(100.0, GeoMath.HaversineDistanceMeters(origin, north), 2.0);
+        }
+
+        [Test]
         public void CalculateSpeed_OneHundredMetersInTenSeconds_IsTenMetersPerSecond()
         {
             var start = new DateTime(2026, 12, 28, 12, 0, 0, DateTimeKind.Utc);

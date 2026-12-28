@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using GeoGame.Core;
 using GeoGame.Services;
 using UnityEngine;
@@ -15,6 +16,8 @@ namespace GeoGame.Bootstrap
         [SerializeField] private double encounterInteractionRadiusMeters = 30.0;
         [SerializeField] private float cooldownSeconds = 3f;
         [SerializeField] private float mockWalkSpeedMps = 8f;
+        [SerializeField] private float nearbySpawnEastMeters = 8f;
+        [SerializeField] private float nearbySpawnNorthMeters = 24f;
 
         [Header("Editor Mock Spawns")]
         [SerializeField] private double testSpawnLatitude = 37.774929;
@@ -26,18 +29,35 @@ namespace GeoGame.Bootstrap
         private Inventory _inventory;
         private GeoCoordinate _originCoordinate;
         private GeoCoordinate _testSpawnCoordinate;
+        private GeoCoordinate _lastTrackedLocation;
+        private bool _originInitialized;
+        private bool _hasTrackedLocation;
 
         private Transform _playerMarker;
         private Transform _spawnMarker;
         private Camera _camera;
+        private OsmTileMap _map;
+        private LineRenderer _trail;
+        private readonly List<Vector3> _trailPoints = new();
+        private readonly List<RectTransform> _minimapTrailDots = new();
+
         private Text _statusText;
         private Text _inventoryText;
         private Text _resultText;
+        private Text _movementText;
         private Text _encounterLabel;
+        private Text _waitingText;
         private GameObject _encounterPanel;
+        private GameObject _waitingPanel;
+        private RectTransform _minimapPlayer;
+        private RectTransform _minimapSpawn;
+        private Sprite _uiSprite;
+
         private bool _resolvingEncounter;
         private bool _awaitingExitFromSpawn;
         private string _lastResult = "Walk toward the yellow spawn";
+        private double _distanceWalkedMeters;
+        private float _displayedSpeedMps;
 
         public EncounterStateMachine StateMachine => _stateMachine;
         public Inventory Inventory => _inventory;
@@ -45,6 +65,9 @@ namespace GeoGame.Bootstrap
 
         private void Awake()
         {
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            Application.runInBackground = true;
+
             _stateMachine = new EncounterStateMachine();
             _inventory = new Inventory();
             _stateMachine.OnStateChanged += HandleStateChanged;
@@ -67,6 +90,9 @@ namespace GeoGame.Bootstrap
             }
 #endif
             FollowPlayer();
+            FaceCompass();
+            RefreshHud(_locationProvider != null ? _locationProvider.CurrentLocation : _originCoordinate);
+            RefreshWaitingOverlay();
         }
 
         private void BindLocationProvider()
@@ -74,6 +100,7 @@ namespace GeoGame.Bootstrap
 #if UNITY_EDITOR
             if (useMockInEditor)
             {
+                _originInitialized = true;
                 _mockProvider = new MockLocationProvider(_originCoordinate);
                 _mockProvider.SetSpeed(mockWalkSpeedMps);
                 _mockProvider.SetWaypoints(new[]
@@ -94,13 +121,54 @@ namespace GeoGame.Bootstrap
             _locationProvider = gameObject.AddComponent<UnityGpsLocationService>();
 #endif
             _locationProvider.OnLocationUpdated += HandleLocationUpdated;
-            HandleLocationUpdated(_locationProvider.CurrentLocation);
+            if (_locationProvider.IsReady)
+                HandleLocationUpdated(_locationProvider.CurrentLocation);
+
+            if (_spawnMarker != null)
+                _spawnMarker.gameObject.SetActive(_originInitialized);
         }
 
         private void HandleLocationUpdated(GeoCoordinate location)
         {
+            if (_locationProvider == null || !_locationProvider.IsReady)
+                return;
+
+            if (!_originInitialized)
+            {
+                _originCoordinate = location;
+                _originInitialized = true;
+                _testSpawnCoordinate = GeoProjection.OffsetMeters(
+                    location,
+                    nearbySpawnEastMeters,
+                    nearbySpawnNorthMeters);
+                UpdateMarker(_spawnMarker, _testSpawnCoordinate, 0.7f);
+                if (_spawnMarker != null)
+                    _spawnMarker.gameObject.SetActive(true);
+                _lastResult = "Walk toward the yellow spawn (~25 m ahead)";
+            }
+
+            if (_hasTrackedLocation)
+            {
+                double step = GeoMath.HaversineDistanceMeters(_lastTrackedLocation, location);
+                if (step < 50.0)
+                    _distanceWalkedMeters += step;
+
+                double dt = (location.TimestampUtc - _lastTrackedLocation.TimestampUtc).TotalSeconds;
+                if (dt > 0.2)
+                    _displayedSpeedMps = (float)(step / dt);
+            }
+
+            _lastTrackedLocation = location;
+            _hasTrackedLocation = true;
             UpdateMarker(_playerMarker, location, 0.6f);
-            RefreshHud(location);
+            if (_map != null)
+            {
+                if (!_map.HasOrigin)
+                    _map.SetOrigin(_originCoordinate);
+                _map.SetView(location);
+            }
+            AppendTrail(_playerMarker != null ? _playerMarker.position : Vector3.zero);
+            RefreshMinimap();
 
             if (_stateMachine.CurrentState != EncounterState.Overworld)
                 return;
@@ -141,8 +209,6 @@ namespace GeoGame.Bootstrap
                     ? "Resolving encounter..."
                     : "Encounter started";
             }
-
-            RefreshHud(_locationProvider != null ? _locationProvider.CurrentLocation : _originCoordinate);
         }
 
         public void CaptureEncounter()
@@ -194,13 +260,17 @@ namespace GeoGame.Bootstrap
                 cameraObject.AddComponent<AudioListener>();
             }
 
-            _camera.transform.position = new Vector3(0f, 28f, -18f);
-            _camera.transform.LookAt(Vector3.zero);
+            _camera.orthographic = true;
+            _camera.orthographicSize = 90f;
+            _camera.transform.position = new Vector3(0f, 200f, 0f);
+            _camera.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
 
-            CreatePrimitive("Ground", PrimitiveType.Plane, Vector3.zero, new Vector3(40f, 1f, 40f), new Color(0.22f, 0.38f, 0.24f));
-            _playerMarker = CreatePrimitive("Player", PrimitiveType.Capsule, Vector3.zero, new Vector3(0.8f, 0.8f, 0.8f), new Color(0.2f, 0.55f, 0.95f)).transform;
-            _spawnMarker = CreatePrimitive("Spawn", PrimitiveType.Sphere, Vector3.zero, new Vector3(1.4f, 1.4f, 1.4f), new Color(0.95f, 0.75f, 0.15f)).transform;
+            var mapObject = new GameObject("OsmTileMap");
+            _map = mapObject.AddComponent<OsmTileMap>();
+            _playerMarker = CreatePrimitive("Player", PrimitiveType.Capsule, Vector3.zero, new Vector3(2.2f, 2.2f, 2.2f), new Color(0.2f, 0.55f, 0.95f)).transform;
+            _spawnMarker = CreatePrimitive("Spawn", PrimitiveType.Sphere, Vector3.zero, new Vector3(3.2f, 3.2f, 3.2f), new Color(0.95f, 0.75f, 0.15f)).transform;
             UpdateMarker(_spawnMarker, _testSpawnCoordinate, 0.7f);
+            BuildTrail();
 
             var light = FindAnyObjectByType<Light>();
             if (light == null)
@@ -213,8 +283,36 @@ namespace GeoGame.Bootstrap
             light.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
         }
 
+        private void BuildTrail()
+        {
+            var trailObject = new GameObject("MovementTrail");
+            _trail = trailObject.AddComponent<LineRenderer>();
+            _trail.positionCount = 0;
+            _trail.loop = false;
+            _trail.useWorldSpace = true;
+            _trail.widthMultiplier = 1.4f;
+            _trail.numCapVertices = 4;
+            _trail.numCornerVertices = 4;
+            _trail.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _trail.receiveShadows = false;
+
+            Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ??
+                            Shader.Find("Sprites/Default") ??
+                            Shader.Find("Unlit/Color");
+            var material = new Material(shader);
+            if (material.HasProperty("_BaseColor"))
+                material.SetColor("_BaseColor", new Color(0.15f, 0.95f, 1f, 1f));
+            if (material.HasProperty("_Color"))
+                material.SetColor("_Color", new Color(0.15f, 0.95f, 1f, 1f));
+            _trail.material = material;
+            _trail.startColor = new Color(0.15f, 0.95f, 1f, 1f);
+            _trail.endColor = new Color(0.15f, 0.95f, 1f, 0.2f);
+        }
+
         private void BuildUi()
         {
+            _uiSprite = CreateWhiteSprite();
+
             if (FindAnyObjectByType<EventSystem>() == null)
             {
                 var eventSystem = new GameObject("EventSystem");
@@ -225,12 +323,19 @@ namespace GeoGame.Bootstrap
             var canvasObject = new GameObject("GameHud");
             var canvas = canvasObject.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvasObject.AddComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            var scaler = canvasObject.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1080f, 1920f);
+            scaler.matchWidthOrHeight = 0.6f;
             canvasObject.AddComponent<GraphicRaycaster>();
 
-            _statusText = CreateText(canvasObject.transform, "StatusText", new Vector2(16f, -16f), TextAnchor.UpperLeft, 20);
-            _inventoryText = CreateText(canvasObject.transform, "InventoryText", new Vector2(16f, -48f), TextAnchor.UpperLeft, 18);
-            _resultText = CreateText(canvasObject.transform, "ResultText", new Vector2(16f, -80f), TextAnchor.UpperLeft, 18);
+            _statusText = CreateText(canvasObject.transform, "StatusText", new Vector2(24f, -24f), TextAnchor.UpperLeft, 28, new Vector2(720f, 80f));
+            _inventoryText = CreateText(canvasObject.transform, "InventoryText", new Vector2(24f, -108f), TextAnchor.UpperLeft, 24, new Vector2(720f, 40f));
+            _resultText = CreateText(canvasObject.transform, "ResultText", new Vector2(24f, -152f), TextAnchor.UpperLeft, 24, new Vector2(720f, 40f));
+            _movementText = CreateText(canvasObject.transform, "MovementText", new Vector2(24f, -200f), TextAnchor.UpperLeft, 24, new Vector2(720f, 90f));
+
+            BuildMinimap(canvasObject.transform);
+            BuildWaitingPanel(canvasObject.transform);
 
             _encounterPanel = new GameObject("EncounterPanel");
             _encounterPanel.transform.SetParent(canvasObject.transform, false);
@@ -238,40 +343,176 @@ namespace GeoGame.Bootstrap
             panelRect.anchorMin = new Vector2(0.5f, 0f);
             panelRect.anchorMax = new Vector2(0.5f, 0f);
             panelRect.pivot = new Vector2(0.5f, 0f);
-            panelRect.anchoredPosition = new Vector2(0f, 24f);
-            panelRect.sizeDelta = new Vector2(420f, 120f);
+            panelRect.anchoredPosition = new Vector2(0f, 48f);
+            panelRect.sizeDelta = new Vector2(640f, 180f);
             var panelImage = _encounterPanel.AddComponent<Image>();
-            panelImage.color = new Color(0.08f, 0.1f, 0.14f, 0.88f);
+            panelImage.sprite = _uiSprite;
+            panelImage.color = new Color(0.08f, 0.1f, 0.14f, 0.92f);
 
-            _encounterLabel = CreateText(_encounterPanel.transform, "EncounterLabel", new Vector2(0f, -16f), TextAnchor.UpperCenter, 20);
+            _encounterLabel = CreateText(_encounterPanel.transform, "EncounterLabel", new Vector2(0f, -20f), TextAnchor.UpperCenter, 28, new Vector2(600f, 48f));
             _encounterLabel.text = "Encounter started";
-            CreateButton(_encounterPanel.transform, "CaptureButton", "Capture", new Vector2(-90f, 24f), CaptureEncounter);
-            CreateButton(_encounterPanel.transform, "FleeButton", "Flee", new Vector2(90f, 24f), FleeEncounter);
+            CreateButton(_encounterPanel.transform, "CaptureButton", "Capture", new Vector2(-130f, 28f), CaptureEncounter);
+            CreateButton(_encounterPanel.transform, "FleeButton", "Flee", new Vector2(130f, 28f), FleeEncounter);
             _encounterPanel.SetActive(false);
+        }
+
+        private void BuildWaitingPanel(Transform canvas)
+        {
+            _waitingPanel = new GameObject("GpsWaitingPanel");
+            _waitingPanel.transform.SetParent(canvas, false);
+            var rect = _waitingPanel.AddComponent<RectTransform>();
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+            var image = _waitingPanel.AddComponent<Image>();
+            image.sprite = _uiSprite;
+            image.color = new Color(0.05f, 0.07f, 0.1f, 0.72f);
+            _waitingText = CreateText(_waitingPanel.transform, "WaitingText", Vector2.zero, TextAnchor.MiddleCenter, 32, new Vector2(860f, 220f));
+            var waitingRect = _waitingText.rectTransform;
+            waitingRect.anchorMin = new Vector2(0.5f, 0.5f);
+            waitingRect.anchorMax = new Vector2(0.5f, 0.5f);
+            waitingRect.pivot = new Vector2(0.5f, 0.5f);
+            waitingRect.anchoredPosition = Vector2.zero;
+            _waitingPanel.SetActive(false);
+        }
+
+        private void BuildMinimap(Transform canvas)
+        {
+            var map = new GameObject("Minimap");
+            map.transform.SetParent(canvas, false);
+            var mapRect = map.AddComponent<RectTransform>();
+            mapRect.anchorMin = new Vector2(1f, 1f);
+            mapRect.anchorMax = new Vector2(1f, 1f);
+            mapRect.pivot = new Vector2(1f, 1f);
+            mapRect.anchoredPosition = new Vector2(-24f, -24f);
+            mapRect.sizeDelta = new Vector2(280f, 280f);
+            var background = map.AddComponent<Image>();
+            background.sprite = _uiSprite;
+            background.color = new Color(0.08f, 0.16f, 0.1f, 0.88f);
+
+            var title = CreateText(map.transform, "MinimapTitle", new Vector2(12f, -8f), TextAnchor.UpperLeft, 20, new Vector2(250f, 28f));
+            title.text = "Movement";
+            title.rectTransform.anchorMin = new Vector2(0f, 1f);
+            title.rectTransform.anchorMax = new Vector2(0f, 1f);
+            title.rectTransform.pivot = new Vector2(0f, 1f);
+
+            _minimapSpawn = CreateMinimapDot(map.transform, "MinimapSpawn", new Color(0.95f, 0.75f, 0.15f, 1f), 18f);
+            for (int i = 0; i < 48; i++)
+                _minimapTrailDots.Add(CreateMinimapDot(map.transform, $"TrailDot{i}", new Color(0.2f, 0.9f, 1f, 0.7f), 8f));
+            _minimapPlayer = CreateMinimapDot(map.transform, "MinimapPlayer", new Color(0.2f, 0.55f, 0.95f, 1f), 22f);
+            _minimapPlayer.anchoredPosition = Vector2.zero;
         }
 
         private void RefreshHud(GeoCoordinate location)
         {
-            if (_statusText == null)
+            if (_statusText == null || _locationProvider == null)
                 return;
 
-            double distance = GeoMath.HaversineDistanceMeters(location, _testSpawnCoordinate);
-            _statusText.text = $"{_stateMachine.CurrentState}  |  {distance:F1} m to spawn  |  {location}";
+            double distance = _originInitialized
+                ? GeoMath.HaversineDistanceMeters(location, _testSpawnCoordinate)
+                : 0.0;
+            string coords = _locationProvider.IsReady ? location.ToString() : "no fix yet";
+            _statusText.text = $"{_stateMachine.CurrentState}\n{_locationProvider.StatusMessage}\n{coords}";
             _inventoryText.text = _inventory.Count == 0
                 ? "Inventory: empty"
                 : $"Inventory: {_inventory.Count} ({string.Join(", ", _inventory.Items)})";
             if (_resultText != null)
                 _resultText.text = _lastResult;
+            if (_movementText != null)
+            {
+                string spawnLine = _originInitialized
+                    ? $"{distance:F1} m to spawn"
+                    : "spawn waiting for GPS";
+                string mapLine = _map != null ? _map.StatusMessage : "map off";
+                _movementText.text =
+                    $"Moved {_distanceWalkedMeters:F1} m   |   {_displayedSpeedMps:F1} m/s\n" +
+                    $"{spawnLine}   |   accuracy {_locationProvider.HorizontalAccuracyMeters:F0} m\n" +
+                    mapLine;
+            }
+        }
+
+        private void RefreshWaitingOverlay()
+        {
+            if (_waitingPanel == null || _locationProvider == null)
+                return;
+
+            bool waiting = !_locationProvider.IsReady;
+            _waitingPanel.SetActive(waiting);
+            if (waiting && _waitingText != null)
+                _waitingText.text = _locationProvider.StatusMessage + "\nKeep the phone outdoors with GPS on.";
+        }
+
+        private void RefreshMinimap()
+        {
+            if (_minimapPlayer == null || _playerMarker == null)
+                return;
+
+            const float rangeMeters = 80f;
+            const float mapRadius = 118f;
+            float scale = mapRadius / rangeMeters;
+
+            _minimapPlayer.anchoredPosition = Vector2.zero;
+
+            if (_minimapSpawn != null && _spawnMarker != null && _spawnMarker.gameObject.activeInHierarchy)
+            {
+                Vector3 delta = _spawnMarker.position - _playerMarker.position;
+                _minimapSpawn.anchoredPosition = ClampToMinimap(new Vector2(delta.x, delta.z) * scale, mapRadius);
+            }
+
+            int start = Mathf.Max(0, _trailPoints.Count - _minimapTrailDots.Count);
+            for (int i = 0; i < _minimapTrailDots.Count; i++)
+            {
+                int trailIndex = start + i;
+                bool visible = trailIndex < _trailPoints.Count;
+                _minimapTrailDots[i].gameObject.SetActive(visible);
+                if (!visible)
+                    continue;
+
+                Vector3 delta = _trailPoints[trailIndex] - _playerMarker.position;
+                _minimapTrailDots[i].anchoredPosition = ClampToMinimap(new Vector2(delta.x, delta.z) * scale, mapRadius);
+            }
+        }
+
+        private void AppendTrail(Vector3 worldPosition)
+        {
+            if (_trail == null)
+                return;
+
+            worldPosition.y = 0.2f;
+            if (_trailPoints.Count > 0 && Vector3.Distance(_trailPoints[_trailPoints.Count - 1], worldPosition) < 1.2f)
+                return;
+
+            _trailPoints.Add(worldPosition);
+            if (_trailPoints.Count > 180)
+                _trailPoints.RemoveAt(0);
+
+            _trail.positionCount = _trailPoints.Count;
+            _trail.SetPositions(_trailPoints.ToArray());
         }
 
         private void FollowPlayer()
         {
-            if (_camera == null || _playerMarker == null)
+            if (_camera == null || _playerMarker == null || !_originInitialized)
                 return;
 
-            Vector3 target = _playerMarker.position + new Vector3(0f, 28f, -18f);
+            Vector3 target = _playerMarker.position + new Vector3(0f, 200f, 0f);
             _camera.transform.position = Vector3.Lerp(_camera.transform.position, target, Time.deltaTime * 3f);
-            _camera.transform.LookAt(_playerMarker.position);
+            _camera.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+            _camera.orthographic = true;
+            _camera.orthographicSize = 90f;
+        }
+
+        private void FaceCompass()
+        {
+            if (_playerMarker == null || !Input.compass.enabled)
+                return;
+
+            float heading = Input.compass.trueHeading;
+            if (float.IsNaN(heading) || heading < 0f)
+                return;
+
+            _playerMarker.rotation = Quaternion.Euler(0f, heading, 0f);
         }
 
         private void UpdateMarker(Transform marker, GeoCoordinate coordinate, float height)
@@ -281,6 +522,13 @@ namespace GeoGame.Bootstrap
 
             GeoProjection.ToLocalMeters(_originCoordinate, coordinate, out double east, out double north);
             marker.position = new Vector3((float)east, height, (float)north);
+        }
+
+        private static Vector2 ClampToMinimap(Vector2 position, float radius)
+        {
+            if (position.magnitude <= radius)
+                return position;
+            return position.normalized * radius;
         }
 
         private static GameObject CreatePrimitive(string name, PrimitiveType type, Vector3 position, Vector3 scale, Color color)
@@ -295,27 +543,50 @@ namespace GeoGame.Bootstrap
             return go;
         }
 
-        private static Text CreateText(Transform parent, string name, Vector2 anchoredPosition, TextAnchor anchor, int fontSize)
+        private static Sprite CreateWhiteSprite()
+        {
+            var texture = Texture2D.whiteTexture;
+            return Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height), new Vector2(0.5f, 0.5f), 1f);
+        }
+
+        private static Text CreateText(Transform parent, string name, Vector2 anchoredPosition, TextAnchor anchor, int fontSize, Vector2 size)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var rect = go.AddComponent<RectTransform>();
-            rect.anchorMin = anchor == TextAnchor.UpperCenter ? new Vector2(0.5f, 1f) : new Vector2(0f, 1f);
-            rect.anchorMax = rect.anchorMin;
-            rect.pivot = rect.anchorMin;
+            Vector2 pivot = AnchorFromText(anchor);
+            rect.anchorMin = pivot;
+            rect.anchorMax = pivot;
+            rect.pivot = pivot;
             rect.anchoredPosition = anchoredPosition;
-            rect.sizeDelta = new Vector2(640f, 32f);
+            rect.sizeDelta = size;
 
             var text = go.AddComponent<Text>();
             text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             text.fontSize = fontSize;
             text.color = Color.white;
             text.alignment = anchor;
-            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            text.horizontalOverflow = HorizontalWrapMode.Wrap;
+            text.verticalOverflow = VerticalWrapMode.Overflow;
             return text;
         }
 
-        private static void CreateButton(Transform parent, string name, string label, Vector2 anchoredPosition, UnityEngine.Events.UnityAction onClick)
+        private static Vector2 AnchorFromText(TextAnchor anchor)
+        {
+            switch (anchor)
+            {
+                case TextAnchor.UpperCenter:
+                    return new Vector2(0.5f, 1f);
+                case TextAnchor.MiddleCenter:
+                    return new Vector2(0.5f, 0.5f);
+                case TextAnchor.LowerCenter:
+                    return new Vector2(0.5f, 0f);
+                default:
+                    return new Vector2(0f, 1f);
+            }
+        }
+
+        private void CreateButton(Transform parent, string name, string label, Vector2 anchoredPosition, UnityEngine.Events.UnityAction onClick)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -324,15 +595,16 @@ namespace GeoGame.Bootstrap
             rect.anchorMax = new Vector2(0.5f, 0f);
             rect.pivot = new Vector2(0.5f, 0f);
             rect.anchoredPosition = anchoredPosition;
-            rect.sizeDelta = new Vector2(140f, 40f);
+            rect.sizeDelta = new Vector2(220f, 64f);
 
             var image = go.AddComponent<Image>();
+            image.sprite = _uiSprite;
             image.color = new Color(0.18f, 0.42f, 0.78f, 1f);
             var button = go.AddComponent<Button>();
             button.targetGraphic = image;
             button.onClick.AddListener(onClick);
 
-            var text = CreateText(go.transform, "Label", Vector2.zero, TextAnchor.MiddleCenter, 18);
+            var text = CreateText(go.transform, "Label", Vector2.zero, TextAnchor.MiddleCenter, 26, Vector2.zero);
             var textRect = text.GetComponent<RectTransform>();
             textRect.anchorMin = Vector2.zero;
             textRect.anchorMax = Vector2.one;
@@ -340,6 +612,21 @@ namespace GeoGame.Bootstrap
             textRect.offsetMin = Vector2.zero;
             textRect.offsetMax = Vector2.zero;
             text.text = label;
+        }
+
+        private RectTransform CreateMinimapDot(Transform parent, string name, Color color, float size)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rect = go.AddComponent<RectTransform>();
+            rect.anchorMin = new Vector2(0.5f, 0.5f);
+            rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = new Vector2(size, size);
+            var image = go.AddComponent<Image>();
+            image.sprite = _uiSprite;
+            image.color = color;
+            return rect;
         }
 
         private void OnDestroy()

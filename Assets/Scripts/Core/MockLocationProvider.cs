@@ -11,6 +11,8 @@ namespace GeoGame.Core
 
         public GeoCoordinate CurrentLocation { get; private set; }
         public bool IsReady { get; private set; }
+        public string StatusMessage => "Mock GPS";
+        public double HorizontalAccuracyMeters => 1.0;
 
         public event Action<GeoCoordinate> OnLocationUpdated;
 

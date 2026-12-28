@@ -6,6 +6,8 @@ namespace GeoGame.Core
     {
         GeoCoordinate CurrentLocation { get; }
         bool IsReady { get; }
+        string StatusMessage { get; }
+        double HorizontalAccuracyMeters { get; }
         event Action<GeoCoordinate> OnLocationUpdated;
     }
 }
