@@ -25,7 +25,8 @@ Permissions: fine + coarse location, internet, network state. Android entry is `
 | **0.2** | — | First GeoSpacialGame snapshot: Core (Haversine, encounter FSM, inventory, mock GPS), primitives world, EditMode tests. No device GPS, no APK. Git `e70963f`. | none |
 | **0.3.0** | 3 | Phase 3 phone loop: real GPS, jitter filter, movement trail, minimap, GPS HUD, nearby spawn. Built, but Unity **GameActivity** produced an APK with **no launchable activity**, so the icon did not appear on the phone. | `APKs/GeoSpacialGame-0.3.0-2026-12-28.apk` |
 | **0.3.1** | 3 | Same gameplay as 0.3.0. Custom `AndroidManifest.xml` forces `UnityPlayerActivity` + `MAIN`/`LAUNCHER`. This is the first APK that shows up and runs on a phone (green plane, no street map). | `APKs/GeoSpacialGame-0.3.1-2026-12-28.apk` |
-| **0.4.0** | 4 | Street map: `WebMercator` + `OsmTileMap` (OSM, Esri fallback, disk cache), north-up orthographic camera, `INTERNET` permission. Editor Play Mode verified (SF tiles + mock walk). Sideload this APK to see streets on the phone. | `APKs/GeoSpacialGame-0.4.0-2026-12-28.apk` |
+| **0.4.0** | 4 | Street map: `WebMercator` + `OsmTileMap` (OSM, Esri fallback, disk cache), north-up orthographic camera, `INTERNET` permission. Editor Play Mode showed streets; **phone showed gray placeholders** (tiles downloaded, URP Unlit not in the player). | `APKs/GeoSpacialGame-0.4.0-2026-12-28.apk` |
+| **0.4.1** | 5 | Map render fix: baked `Resources/MapTileUnlit` URP material so the shader ships in the APK, RGBA32 textures, `_BaseMap`/`_MainTex` + MaterialPropertyBlock. | `APKs/GeoSpacialGame-0.4.1-2026-12-28.apk` |
 
 APKs live on Drive: `Geolocation Game Development/APKs/`. They are gitignored.
 
@@ -63,4 +64,4 @@ Assets/Scenes/SampleScene   Bootstrap object: GeolocationGame
 
 EditMode tests write `Temp/geo-test-results.txt` (`passed=N;failed=N;...`).
 
-Phone: sideload `GeoSpacialGame-0.4.0-2026-12-28.apk` from Drive. Grant location **and** keep internet on so map tiles can download. Stay outdoors for a first fix. The 0.3.1 APK will not show streets.
+Phone: sideload `GeoSpacialGame-0.4.1-2026-12-28.apk` from Drive. Grant location **and** keep internet on so map tiles can download. Stay outdoors for a first fix. 0.4.0 downloads tiles but draws gray; 0.3.1 has no map.

@@ -9,7 +9,12 @@ namespace GeoGame.Services
 {
     public sealed class OsmTileMap : MonoBehaviour
     {
-        private const string UserAgent = "GeoSpacialGame/0.4 (Unity geolocation prototype)";
+        private const string UserAgent = "GeoSpacialGame/0.4.1 (Unity geolocation prototype)";
+        private const string TileMaterialResource = "MapTileUnlit";
+        private static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
+        private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
 
         private static readonly string[] UrlTemplates =
         {
@@ -29,7 +34,7 @@ namespace GeoGame.Services
         private MapTileId _centerTile;
         private int _inFlight;
         private Coroutine _pump;
-        private Shader _unlit;
+        private Material _template;
         private int _loadedCount;
         private int _failedCount;
 
@@ -168,10 +173,10 @@ namespace GeoGame.Services
             if (!_tiles.TryGetValue(id, out TileView view) || view.Renderer == null)
                 return false;
 
-            var texture = new Texture2D(2, 2, TextureFormat.RGB24, false);
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             texture.wrapMode = TextureWrapMode.Clamp;
             texture.filterMode = FilterMode.Bilinear;
-            if (!texture.LoadImage(png))
+            if (!texture.LoadImage(png, false))
             {
                 Destroy(texture);
                 return false;
@@ -181,9 +186,7 @@ namespace GeoGame.Services
                 Destroy(view.Texture);
 
             view.Texture = texture;
-            view.Renderer.material.SetTexture("_BaseMap", texture);
-            if (view.Renderer.material.HasProperty("_BaseColor"))
-                view.Renderer.material.SetColor("_BaseColor", Color.white);
+            BindTileTexture(view.Renderer, texture);
             _loadedCount++;
             StatusMessage = $"Map {zoom}  tiles {_loadedCount}";
             return true;
@@ -226,19 +229,52 @@ namespace GeoGame.Services
 
         private Material CreateTileMaterial()
         {
-            if (_unlit == null)
+            if (_template == null)
+                _template = Resources.Load<Material>(TileMaterialResource);
+
+            Material material;
+            if (_template != null)
             {
-                _unlit = Shader.Find("Universal Render Pipeline/Unlit") ??
-                         Shader.Find("Unlit/Texture") ??
-                         Shader.Find("Sprites/Default");
+                material = new Material(_template);
+            }
+            else
+            {
+                Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ??
+                                Shader.Find("Unlit/Texture") ??
+                                Shader.Find("Sprites/Default");
+                material = new Material(shader);
             }
 
-            var material = new Material(_unlit);
-            if (material.HasProperty("_BaseColor"))
-                material.SetColor("_BaseColor", new Color(0.18f, 0.2f, 0.22f, 1f));
-            if (material.HasProperty("_Color"))
-                material.SetColor("_Color", new Color(0.18f, 0.2f, 0.22f, 1f));
+            material.enableInstancing = false;
+            BindTileColor(material, new Color(0.18f, 0.2f, 0.22f, 1f));
             return material;
+        }
+
+        private static void BindTileTexture(Renderer renderer, Texture2D texture)
+        {
+            Material material = renderer.material;
+            if (material.HasProperty(BaseMapId))
+                material.SetTexture(BaseMapId, texture);
+            if (material.HasProperty(MainTexId))
+                material.SetTexture(MainTexId, texture);
+            material.mainTexture = texture;
+            BindTileColor(material, Color.white);
+
+            var block = new MaterialPropertyBlock();
+            renderer.GetPropertyBlock(block);
+            block.SetTexture(BaseMapId, texture);
+            block.SetTexture(MainTexId, texture);
+            block.SetColor(BaseColorId, Color.white);
+            block.SetColor(ColorId, Color.white);
+            renderer.SetPropertyBlock(block);
+        }
+
+        private static void BindTileColor(Material material, Color color)
+        {
+            if (material.HasProperty(BaseColorId))
+                material.SetColor(BaseColorId, color);
+            if (material.HasProperty(ColorId))
+                material.SetColor(ColorId, color);
         }
 
         private void UnloadFarTiles()
