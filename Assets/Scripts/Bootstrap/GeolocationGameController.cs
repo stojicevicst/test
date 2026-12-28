@@ -329,10 +329,10 @@ namespace GeoGame.Bootstrap
             scaler.matchWidthOrHeight = 0.6f;
             canvasObject.AddComponent<GraphicRaycaster>();
 
-            _statusText = CreateText(canvasObject.transform, "StatusText", new Vector2(24f, -24f), TextAnchor.UpperLeft, 28, new Vector2(720f, 80f));
-            _inventoryText = CreateText(canvasObject.transform, "InventoryText", new Vector2(24f, -108f), TextAnchor.UpperLeft, 24, new Vector2(720f, 40f));
-            _resultText = CreateText(canvasObject.transform, "ResultText", new Vector2(24f, -152f), TextAnchor.UpperLeft, 24, new Vector2(720f, 40f));
-            _movementText = CreateText(canvasObject.transform, "MovementText", new Vector2(24f, -200f), TextAnchor.UpperLeft, 24, new Vector2(720f, 90f));
+            _statusText = CreateHudDebugText(canvasObject.transform, "StatusText", new Vector2(24f, -24f), TextAnchor.UpperLeft, 28, new Vector2(720f, 80f));
+            _inventoryText = CreateHudDebugText(canvasObject.transform, "InventoryText", new Vector2(24f, -108f), TextAnchor.UpperLeft, 24, new Vector2(720f, 40f));
+            _resultText = CreateHudDebugText(canvasObject.transform, "ResultText", new Vector2(24f, -152f), TextAnchor.UpperLeft, 24, new Vector2(720f, 40f));
+            _movementText = CreateHudDebugText(canvasObject.transform, "MovementText", new Vector2(24f, -200f), TextAnchor.UpperLeft, 24, new Vector2(720f, 90f));
 
             BuildMinimap(canvasObject.transform);
             BuildWaitingPanel(canvasObject.transform);
@@ -568,6 +568,22 @@ namespace GeoGame.Bootstrap
             text.alignment = anchor;
             text.horizontalOverflow = HorizontalWrapMode.Wrap;
             text.verticalOverflow = VerticalWrapMode.Overflow;
+            return text;
+        }
+
+        private static Text CreateHudDebugText(Transform parent, string name, Vector2 anchoredPosition, TextAnchor anchor, int fontSize, Vector2 size)
+        {
+            Text text = CreateText(parent, name, anchoredPosition, anchor, fontSize, size);
+            text.color = new Color(1f, 0.92f, 0.2f, 1f);
+            text.fontStyle = FontStyle.Bold;
+
+            var outline = text.gameObject.AddComponent<Outline>();
+            outline.effectColor = new Color(0.05f, 0.05f, 0.06f, 0.95f);
+            outline.effectDistance = new Vector2(2f, -2f);
+
+            var shadow = text.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.7f);
+            shadow.effectDistance = new Vector2(1.5f, -1.5f);
             return text;
         }
 
