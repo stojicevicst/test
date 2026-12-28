@@ -35,6 +35,12 @@ Shared folder (Google Drive File Stream / "My Drive"):
 
 When the user says "check Drive" / "check GGD": list the folder with timestamps, read new `.md` files, apply `OPEN` Gemini notes, then reply with what changed.
 
+List OPEN notes with `drive_inbox.py` from the personal `windows-host-tools` skill (absolute `scripts/` path; do not copy the script into this repo):
+
+```
+python <scripts>/drive_inbox.py --mailbox "C:/Users/stoji/My Drive/Geolocation Game Development/async_channel.md" --status OPEN
+```
+
 ## Task handoff
 
 - Keep a single Active Task in `dev_handoff_task_queue.md`.
@@ -43,4 +49,10 @@ When the user says "check Drive" / "check GGD": list the folder with timestamps,
 
 ## APKs
 
-Copy successful phone builds to `APKs/`. Do not git-add APKs. Mention Drive sync delay after large copies.
+Ship with `apk_ship.py` from `windows-host-tools` (after `apk_verify.py` succeeds):
+
+```
+python <scripts>/apk_ship.py --apk C:/g/apk/GeoSpacialGame.apk --dest-dir "C:/Users/stoji/My Drive/Geolocation Game Development/APKs" --prefix GeoSpacialGame
+```
+
+Do not git-add APKs. Mention Drive sync delay after large copies.

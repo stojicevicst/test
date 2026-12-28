@@ -38,7 +38,7 @@ Invalid transitions return `false`. After resolve, require leaving the radius be
 
 - Code-first. Primitives and uGUI `Text`/`Button` only until a task asks for map/AR/art.
 - Care Bears / Care-a-Lot is an **internal design sandbox**. Keep IDs, class names, and UI copy IP-agnostic (`mock_spawn_001`, franchise colors as data, not trademarks).
-- Map: OSM/Carto **raster tiles** via `WebMercator` + `OsmTileMap` (no Mapbox/Google SDK). Tile math stays in Core. Editor mock still uses SF waypoints; device origin is still the first GPS fix.
+- Map: OSM/Esri **raster tiles** via `WebMercator` + `OsmTileMap` (no Mapbox/Google SDK). Tile math stays in Core. Editor mock still uses SF waypoints; device origin is still the first GPS fix. To check a lat/lon against zoom-17 tiles, run `geo_tile.py` from the personal `windows-host-tools` skill (do not copy it into this repo).
 - No AR loop, no backend until the local walking loop is stable.
 
 ## Verify before calling a phase done
