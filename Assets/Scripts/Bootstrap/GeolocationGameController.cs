@@ -25,8 +25,10 @@ namespace GeoGame.Bootstrap
 
         private ILocationProvider _locationProvider;
         private MockLocationProvider _mockProvider;
+        private UnityGpsLocationService _gpsService;
         private EncounterStateMachine _stateMachine;
         private Inventory _inventory;
+        private OriginLock _originLock;
         private GeoCoordinate _originCoordinate;
         private GeoCoordinate _testSpawnCoordinate;
         private GeoCoordinate _lastTrackedLocation;
@@ -47,8 +49,10 @@ namespace GeoGame.Bootstrap
         private Text _movementText;
         private Text _encounterLabel;
         private Text _waitingText;
+        private Text _attributionText;
         private GameObject _encounterPanel;
         private GameObject _waitingPanel;
+        private GameObject _retryButton;
         private RectTransform _minimapPlayer;
         private RectTransform _minimapSpawn;
         private Sprite _uiSprite;
@@ -70,6 +74,7 @@ namespace GeoGame.Bootstrap
 
             _stateMachine = new EncounterStateMachine();
             _inventory = new Inventory();
+            _originLock = new OriginLock();
             _stateMachine.OnStateChanged += HandleStateChanged;
             _testSpawnCoordinate = new GeoCoordinate(testSpawnLatitude, testSpawnLongitude);
             _originCoordinate = new GeoCoordinate(37.774500, -122.419000);
@@ -115,10 +120,12 @@ namespace GeoGame.Bootstrap
             }
             else
             {
-                _locationProvider = gameObject.AddComponent<UnityGpsLocationService>();
+                _gpsService = gameObject.AddComponent<UnityGpsLocationService>();
+                _locationProvider = _gpsService;
             }
 #else
-            _locationProvider = gameObject.AddComponent<UnityGpsLocationService>();
+            _gpsService = gameObject.AddComponent<UnityGpsLocationService>();
+            _locationProvider = _gpsService;
 #endif
             _locationProvider.OnLocationUpdated += HandleLocationUpdated;
             if (_locationProvider.IsReady)
@@ -133,18 +140,25 @@ namespace GeoGame.Bootstrap
             if (_locationProvider == null || !_locationProvider.IsReady)
                 return;
 
-            if (!_originInitialized)
+            if (_mockProvider == null)
             {
-                _originCoordinate = location;
-                _originInitialized = true;
-                _testSpawnCoordinate = GeoProjection.OffsetMeters(
-                    location,
-                    nearbySpawnEastMeters,
-                    nearbySpawnNorthMeters);
-                UpdateMarker(_spawnMarker, _testSpawnCoordinate, 0.7f);
-                if (_spawnMarker != null)
-                    _spawnMarker.gameObject.SetActive(true);
-                _lastResult = "Walk toward the yellow spawn (~25 m ahead)";
+                bool allowRelock = _originInitialized &&
+                    _stateMachine.CurrentState == EncounterState.Overworld &&
+                    _distanceWalkedMeters < 15.0 &&
+                    GeoMath.HaversineDistanceMeters(_originCoordinate, location) < 40.0;
+
+                if (_originLock.TryUpdate(
+                        location,
+                        _locationProvider.HorizontalAccuracyMeters,
+                        allowRelock,
+                        out bool relocked))
+                {
+                    ApplyOriginLock(_originLock.Origin, relocked);
+                }
+            }
+            else if (!_originInitialized)
+            {
+                ApplyOriginLock(location, relocked: false);
             }
 
             if (_hasTrackedLocation)
@@ -296,15 +310,10 @@ namespace GeoGame.Bootstrap
             _trail.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             _trail.receiveShadows = false;
 
-            Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ??
-                            Shader.Find("Sprites/Default") ??
-                            Shader.Find("Unlit/Color");
-            var material = new Material(shader);
-            if (material.HasProperty("_BaseColor"))
-                material.SetColor("_BaseColor", new Color(0.15f, 0.95f, 1f, 1f));
-            if (material.HasProperty("_Color"))
-                material.SetColor("_Color", new Color(0.15f, 0.95f, 1f, 1f));
-            _trail.material = material;
+            _trail.material = CreateRuntimeMaterial(
+                "TrailUnlit",
+                new Color(0.15f, 0.95f, 1f, 1f),
+                "Universal Render Pipeline/Unlit");
             _trail.startColor = new Color(0.15f, 0.95f, 1f, 1f);
             _trail.endColor = new Color(0.15f, 0.95f, 1f, 0.2f);
         }
@@ -336,6 +345,7 @@ namespace GeoGame.Bootstrap
 
             BuildMinimap(canvasObject.transform);
             BuildWaitingPanel(canvasObject.transform);
+            BuildAttribution(canvasObject.transform);
 
             _encounterPanel = new GameObject("EncounterPanel");
             _encounterPanel.transform.SetParent(canvasObject.transform, false);
@@ -374,7 +384,80 @@ namespace GeoGame.Bootstrap
             waitingRect.anchorMax = new Vector2(0.5f, 0.5f);
             waitingRect.pivot = new Vector2(0.5f, 0.5f);
             waitingRect.anchoredPosition = Vector2.zero;
+
+            _retryButton = new GameObject("GpsRetryButton");
+            _retryButton.transform.SetParent(_waitingPanel.transform, false);
+            var retryRect = _retryButton.AddComponent<RectTransform>();
+            retryRect.anchorMin = new Vector2(0.5f, 0.5f);
+            retryRect.anchorMax = new Vector2(0.5f, 0.5f);
+            retryRect.pivot = new Vector2(0.5f, 0.5f);
+            retryRect.anchoredPosition = new Vector2(0f, -160f);
+            retryRect.sizeDelta = new Vector2(280f, 72f);
+            var retryImage = _retryButton.AddComponent<Image>();
+            retryImage.sprite = _uiSprite;
+            retryImage.color = new Color(0.18f, 0.42f, 0.78f, 1f);
+            var retry = _retryButton.AddComponent<Button>();
+            retry.targetGraphic = retryImage;
+            retry.onClick.AddListener(RetryGps);
+            var retryLabel = CreateText(_retryButton.transform, "Label", Vector2.zero, TextAnchor.MiddleCenter, 28, Vector2.zero);
+            var retryLabelRect = retryLabel.rectTransform;
+            retryLabelRect.anchorMin = Vector2.zero;
+            retryLabelRect.anchorMax = Vector2.one;
+            retryLabelRect.pivot = new Vector2(0.5f, 0.5f);
+            retryLabelRect.offsetMin = Vector2.zero;
+            retryLabelRect.offsetMax = Vector2.zero;
+            retryLabel.text = "Retry GPS";
+            _retryButton.SetActive(false);
+
             _waitingPanel.SetActive(false);
+        }
+
+        private void BuildAttribution(Transform canvas)
+        {
+            _attributionText = CreateHudDebugText(
+                canvas,
+                "AttributionText",
+                new Vector2(24f, 24f),
+                TextAnchor.LowerLeft,
+                18,
+                new Vector2(900f, 36f));
+            _attributionText.alignment = TextAnchor.LowerLeft;
+            _attributionText.text = "© OpenStreetMap contributors  ·  Esri World Street Map";
+        }
+
+        private void RetryGps()
+        {
+            _gpsService?.Retry();
+        }
+
+        private void ApplyOriginLock(GeoCoordinate origin, bool relocked)
+        {
+            _originCoordinate = origin;
+            _originInitialized = true;
+            _testSpawnCoordinate = GeoProjection.OffsetMeters(
+                origin,
+                nearbySpawnEastMeters,
+                nearbySpawnNorthMeters);
+            UpdateMarker(_spawnMarker, _testSpawnCoordinate, 0.7f);
+            if (_spawnMarker != null)
+                _spawnMarker.gameObject.SetActive(true);
+
+            if (_map != null)
+                _map.SetOrigin(_originCoordinate);
+
+            if (relocked)
+            {
+                _trailPoints.Clear();
+                if (_trail != null)
+                    _trail.positionCount = 0;
+                _hasTrackedLocation = false;
+                _distanceWalkedMeters = 0;
+                _lastResult = "GPS improved. Spawn reset ~25 m ahead";
+            }
+            else
+            {
+                _lastResult = "Walk toward the yellow spawn (~25 m ahead)";
+            }
         }
 
         private void BuildMinimap(Transform canvas)
@@ -440,7 +523,16 @@ namespace GeoGame.Bootstrap
             bool waiting = !_locationProvider.IsReady;
             _waitingPanel.SetActive(waiting);
             if (waiting && _waitingText != null)
-                _waitingText.text = _locationProvider.StatusMessage + "\nKeep the phone outdoors with GPS on.";
+            {
+                _waitingText.text = _locationProvider.StatusMessage +
+                    "\nKeep the phone outdoors with GPS on.";
+            }
+
+            if (_retryButton != null)
+            {
+                bool canRetry = waiting && _gpsService != null && _gpsService.CanRetry;
+                _retryButton.SetActive(canRetry);
+            }
         }
 
         private void RefreshMinimap()
@@ -538,9 +630,35 @@ namespace GeoGame.Bootstrap
             go.transform.position = position;
             go.transform.localScale = scale;
             var renderer = go.GetComponent<Renderer>();
-            renderer.material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            renderer.material.color = color;
+            renderer.material = CreateRuntimeMaterial(
+                "MarkerLit",
+                color,
+                "Universal Render Pipeline/Lit");
             return go;
+        }
+
+        private static Material CreateRuntimeMaterial(string resourceName, Color color, string fallbackShaderName)
+        {
+            Material template = Resources.Load<Material>(resourceName);
+            Material material;
+            if (template != null)
+            {
+                material = new Material(template);
+            }
+            else
+            {
+                Shader shader = Shader.Find(fallbackShaderName) ??
+                                Shader.Find("Sprites/Default") ??
+                                Shader.Find("Unlit/Color");
+                material = new Material(shader);
+            }
+
+            if (material.HasProperty("_BaseColor"))
+                material.SetColor("_BaseColor", color);
+            if (material.HasProperty("_Color"))
+                material.SetColor("_Color", color);
+            material.color = color;
+            return material;
         }
 
         private static Sprite CreateWhiteSprite()
@@ -597,6 +715,8 @@ namespace GeoGame.Bootstrap
                     return new Vector2(0.5f, 0.5f);
                 case TextAnchor.LowerCenter:
                     return new Vector2(0.5f, 0f);
+                case TextAnchor.LowerLeft:
+                    return new Vector2(0f, 0f);
                 default:
                     return new Vector2(0f, 1f);
             }

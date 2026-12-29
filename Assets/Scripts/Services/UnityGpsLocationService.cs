@@ -15,14 +15,21 @@ namespace GeoGame.Services
         [SerializeField] private float startupTimeoutSeconds = 25f;
         [SerializeField] private float permissionTimeoutSeconds = 30f;
         [SerializeField] private float maxAcceptedAccuracyMeters = 40f;
+        [SerializeField] private float coarseMaxAcceptedAccuracyMeters = 80f;
         [SerializeField] private float maxAcceptedSpeedMps = 20f;
+        [SerializeField] private float autoRetrySeconds = 8f;
 
         private GpsJitterFilter _jitterFilter;
         private double _lastTimestampProcessed;
         private bool _stopping;
+        private bool _retryRequested;
+        private bool _waitingForRetry;
+        private bool _usingCoarseOnly;
+        private Coroutine _runRoutine;
 
         public GeoCoordinate CurrentLocation { get; private set; }
         public bool IsReady { get; private set; }
+        public bool CanRetry => !_stopping && !IsReady && _waitingForRetry;
         public string StatusMessage { get; private set; } = "Waiting for GPS...";
         public double HorizontalAccuracyMeters { get; private set; } = 999.0;
 
@@ -36,7 +43,9 @@ namespace GeoGame.Services
         private void OnEnable()
         {
             _stopping = false;
-            StartCoroutine(InitializeLocationService());
+            if (_runRoutine != null)
+                StopCoroutine(_runRoutine);
+            _runRoutine = StartCoroutine(RunLocationService());
         }
 
         private void OnDisable()
@@ -49,9 +58,17 @@ namespace GeoGame.Services
             StopLocationService();
         }
 
+        public void Retry()
+        {
+            if (_stopping)
+                return;
+
+            _retryRequested = true;
+        }
+
         private void Update()
         {
-            if (_stopping || Input.location.status != LocationServiceStatus.Running)
+            if (_stopping || !IsReady || Input.location.status != LocationServiceStatus.Running)
                 return;
 
             LocationInfo data = Input.location.lastData;
@@ -62,30 +79,87 @@ namespace GeoGame.Services
             TryPublishSample(data);
         }
 
+        private IEnumerator RunLocationService()
+        {
+            while (!_stopping)
+            {
+                yield return InitializeLocationService();
+                if (_stopping)
+                    yield break;
+
+                if (IsReady)
+                {
+                    while (!_stopping && Input.location.status == LocationServiceStatus.Running)
+                        yield return new WaitForSeconds(1f);
+
+                    if (_stopping)
+                        yield break;
+
+                    IsReady = false;
+                    StatusMessage = "GPS lost. Retrying...";
+                }
+
+                yield return WaitForRetry();
+                StopLocationHardware();
+                _jitterFilter.Reset();
+                _lastTimestampProcessed = 0;
+            }
+        }
+
+        private IEnumerator WaitForRetry()
+        {
+            _waitingForRetry = true;
+            _retryRequested = false;
+            float remaining = autoRetrySeconds;
+            StatusMessage = string.IsNullOrEmpty(StatusMessage)
+                ? "GPS unavailable. Tap Retry."
+                : StatusMessage + " Tap Retry.";
+
+            while (!_stopping && !_retryRequested && remaining > 0f)
+            {
+                remaining -= 0.5f;
+                yield return new WaitForSeconds(0.5f);
+            }
+
+            _waitingForRetry = false;
+        }
+
         private IEnumerator InitializeLocationService()
         {
+            IsReady = false;
             StatusMessage = "Requesting location permission...";
 
 #if UNITY_ANDROID
-            if (!Permission.HasUserAuthorizedPermission(Permission.FineLocation))
+            if (!HasLocationPermission())
             {
                 Permission.RequestUserPermission(Permission.FineLocation);
                 Permission.RequestUserPermission(Permission.CoarseLocation);
 
                 float permissionWait = permissionTimeoutSeconds;
-                while (!Permission.HasUserAuthorizedPermission(Permission.FineLocation) && permissionWait > 0f)
+                while (!HasLocationPermission() && permissionWait > 0f && !_stopping)
                 {
                     yield return new WaitForSeconds(0.5f);
                     permissionWait -= 0.5f;
                 }
 
-                if (!Permission.HasUserAuthorizedPermission(Permission.FineLocation))
+                if (_stopping)
+                    yield break;
+
+                if (!HasLocationPermission())
                 {
                     StatusMessage = "Location permission denied. Enable it in Android Settings.";
                     yield break;
                 }
             }
+
+            _usingCoarseOnly = !Permission.HasUserAuthorizedPermission(Permission.FineLocation) &&
+                               Permission.HasUserAuthorizedPermission(Permission.CoarseLocation);
+#else
+            _usingCoarseOnly = false;
 #endif
+
+            float accuracyCap = _usingCoarseOnly ? coarseMaxAcceptedAccuracyMeters : maxAcceptedAccuracyMeters;
+            _jitterFilter = new GpsJitterFilter(accuracyCap, maxAcceptedSpeedMps);
 
             if (!Input.location.isEnabledByUser)
             {
@@ -95,7 +169,9 @@ namespace GeoGame.Services
 
             Input.compass.enabled = true;
             Input.location.Start(desiredAccuracyInMeters, updateDistanceInMeters);
-            StatusMessage = "Acquiring GPS fix...";
+            StatusMessage = _usingCoarseOnly
+                ? "Acquiring coarse location fix..."
+                : "Acquiring GPS fix...";
 
             float timeoutCounter = startupTimeoutSeconds;
             while (Input.location.status == LocationServiceStatus.Initializing && timeoutCounter > 0f && !_stopping)
@@ -118,6 +194,27 @@ namespace GeoGame.Services
             TryPublishSample(initialData);
             if (!IsReady)
                 StatusMessage = $"Waiting for a stable GPS fix ({HorizontalAccuracyMeters:F0} m)...";
+
+            float settleWait = startupTimeoutSeconds;
+            while (!IsReady && !_stopping && settleWait > 0f &&
+                   Input.location.status == LocationServiceStatus.Running)
+            {
+                LocationInfo data = Input.location.lastData;
+                if (data.timestamp > _lastTimestampProcessed)
+                {
+                    _lastTimestampProcessed = data.timestamp;
+                    TryPublishSample(data);
+                }
+
+                if (IsReady)
+                    yield break;
+
+                settleWait -= 0.5f;
+                yield return new WaitForSeconds(0.5f);
+            }
+
+            if (!IsReady && !_stopping)
+                StatusMessage = "No stable GPS fix yet. Move outdoors and retry.";
         }
 
         private void TryPublishSample(LocationInfo data)
@@ -134,20 +231,41 @@ namespace GeoGame.Services
 
             CurrentLocation = sample;
             IsReady = true;
-            StatusMessage = $"GPS ready  |  accuracy {data.horizontalAccuracy:F0} m";
+            StatusMessage = _usingCoarseOnly
+                ? $"Coarse location ready  |  accuracy {data.horizontalAccuracy:F0} m"
+                : $"GPS ready  |  accuracy {data.horizontalAccuracy:F0} m";
             OnLocationUpdated?.Invoke(CurrentLocation);
         }
 
         private void StopLocationService()
         {
             _stopping = true;
+            _waitingForRetry = false;
+            if (_runRoutine != null)
+            {
+                StopCoroutine(_runRoutine);
+                _runRoutine = null;
+            }
+
+            StopLocationHardware();
+            IsReady = false;
+        }
+
+        private static void StopLocationHardware()
+        {
             if (Input.location.status == LocationServiceStatus.Running ||
                 Input.location.status == LocationServiceStatus.Initializing)
             {
                 Input.location.Stop();
             }
-
-            IsReady = false;
         }
+
+#if UNITY_ANDROID
+        private static bool HasLocationPermission()
+        {
+            return Permission.HasUserAuthorizedPermission(Permission.FineLocation) ||
+                   Permission.HasUserAuthorizedPermission(Permission.CoarseLocation);
+        }
+#endif
     }
 }

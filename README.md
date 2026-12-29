@@ -28,6 +28,7 @@ Permissions: fine + coarse location, internet, network state. Android entry is `
 | **0.4.0** | 4 | Street map: `WebMercator` + `OsmTileMap` (OSM, Esri fallback, disk cache), north-up orthographic camera, `INTERNET` permission. Editor Play Mode showed streets; **phone showed gray placeholders** (tiles downloaded, URP Unlit not in the player). | `APKs/GeoSpacialGame-0.4.0-2026-12-28.apk` |
 | **0.4.1** | 5 | Map render fix: baked `Resources/MapTileUnlit` URP material so the shader ships in the APK, RGBA32 textures, `_BaseMap`/`_MainTex` + MaterialPropertyBlock. Phone confirmed streets. | `APKs/GeoSpacialGame-0.4.1-2026-12-28.apk` |
 | **0.4.2** | 6 | HUD debug text: yellow with black outline so GPS overlay stays readable on light map tiles. | `APKs/GeoSpacialGame-0.4.2-2026-12-28.apk` |
+| **0.4.3** | 7 | TASK-002 phone reliability: Resources trail/marker materials, GPS retry, coarse location, origin relock, map tile retry, OSM/Esri attribution. | `APKs/GeoSpacialGame-0.4.3-2026-12-29.apk` |
 
 APKs live on Drive: `Geolocation Game Development/APKs/`. They are gitignored.
 
@@ -51,7 +52,7 @@ APKs live on Drive: `Geolocation Game Development/APKs/`. They are gitignored.
 Assets/Scripts/Core/        GeoGame.Core (no UnityEngine)
 Assets/Scripts/Services/    GPS + OSM tile MonoBehaviours
 Assets/Scripts/Bootstrap/   GeolocationGameController
-Assets/Tests/EditMode/      NUnit tests (19 passing as of 0.4.0)
+Assets/Tests/EditMode/      NUnit tests (24 passing as of 0.4.3)
 Assets/Plugins/Android/     Location + internet + launcher activity
 Assets/Scenes/SampleScene   Bootstrap object: GeolocationGame
 ```
@@ -65,4 +66,4 @@ Assets/Scenes/SampleScene   Bootstrap object: GeolocationGame
 
 EditMode tests write `Temp/geo-test-results.txt` (`passed=N;failed=N;...`).
 
-Phone: sideload `GeoSpacialGame-0.4.2-2026-12-28.apk` from Drive. Grant location **and** keep internet on so map tiles can download. Stay outdoors for a first fix. 0.4.0 downloads tiles but draws gray; 0.3.1 has no map.
+Phone: sideload `GeoSpacialGame-0.4.3-2026-12-29.apk` from Drive. Grant location **and** keep internet on so map tiles can download. Stay outdoors for a first fix. If GPS wait stalls, tap **Retry GPS**. 0.4.0 downloads tiles but draws gray; 0.3.1 has no map.

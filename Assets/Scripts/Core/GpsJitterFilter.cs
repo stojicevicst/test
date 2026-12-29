@@ -16,6 +16,12 @@ namespace GeoGame.Core
         public bool HasAccepted => _hasAccepted;
         public GeoCoordinate LastAccepted => _lastAccepted;
 
+        public void Reset()
+        {
+            _hasAccepted = false;
+            _lastAccepted = default;
+        }
+
         public bool TryAccept(GeoCoordinate sample, double accuracyMeters, out string rejectionReason)
         {
             if (accuracyMeters > _maxAccuracyMeters)

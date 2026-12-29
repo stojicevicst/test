@@ -9,7 +9,7 @@ namespace GeoGame.Services
 {
     public sealed class OsmTileMap : MonoBehaviour
     {
-        private const string UserAgent = "GeoSpacialGame/0.4.1 (Unity geolocation prototype)";
+        private const string UserAgent = "GeoSpacialGame/0.4.3 (Unity geolocation prototype)";
         private const string TileMaterialResource = "MapTileUnlit";
         private static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
@@ -25,6 +25,8 @@ namespace GeoGame.Services
         [SerializeField] private int zoom = 17;
         [SerializeField] private int radius = 2;
         [SerializeField] private int maxConcurrentDownloads = 2;
+        [SerializeField] private float retryBaseSeconds = 2f;
+        [SerializeField] private float retryMaxSeconds = 30f;
 
         private readonly Dictionary<MapTileId, TileView> _tiles = new();
         private readonly Queue<MapTileId> _pending = new();
@@ -57,6 +59,11 @@ namespace GeoGame.Services
 
             MapTileId center = WebMercator.ToTile(location, zoom);
             RefreshVisibleTiles(center);
+        }
+
+        private void Update()
+        {
+            RetryFailedTiles();
         }
 
         private void RefreshVisibleTiles(MapTileId center)
@@ -161,11 +168,44 @@ namespace GeoGame.Services
 
             if (!loaded)
             {
+                if (_tiles.TryGetValue(id, out TileView failedView))
+                {
+                    failedView.Failed = true;
+                    failedView.RetryAttempt++;
+                    float delay = Mathf.Min(retryMaxSeconds, retryBaseSeconds * Mathf.Pow(2f, failedView.RetryAttempt - 1));
+                    failedView.NextRetryTime = Time.unscaledTime + delay;
+                }
+
                 _failedCount++;
-                StatusMessage = $"Map tile failed ({_failedCount}). Check internet.";
+                StatusMessage = $"Map tile failed ({_failedCount}). Retrying...";
             }
 
             _inFlight--;
+        }
+
+        private void RetryFailedTiles()
+        {
+            if (!_hasOrigin || _tiles.Count == 0)
+                return;
+
+            float now = Time.unscaledTime;
+            foreach (KeyValuePair<MapTileId, TileView> pair in _tiles)
+            {
+                TileView view = pair.Value;
+                if (!view.Failed || view.Texture != null)
+                    continue;
+                if (now < view.NextRetryTime)
+                    continue;
+                if (_queued.Contains(pair.Key))
+                    continue;
+
+                view.Failed = false;
+                _queued.Add(pair.Key);
+                _pending.Enqueue(pair.Key);
+            }
+
+            if (_pending.Count > 0 && _pump == null)
+                _pump = StartCoroutine(PumpDownloads());
         }
 
         private bool ApplyTexture(MapTileId id, byte[] png)
@@ -186,6 +226,8 @@ namespace GeoGame.Services
                 Destroy(view.Texture);
 
             view.Texture = texture;
+            view.Failed = false;
+            view.RetryAttempt = 0;
             BindTileTexture(view.Renderer, texture);
             _loadedCount++;
             StatusMessage = $"Map {zoom}  tiles {_loadedCount}";
@@ -335,6 +377,9 @@ namespace GeoGame.Services
             public GameObject Object;
             public Renderer Renderer;
             public Texture2D Texture;
+            public bool Failed;
+            public int RetryAttempt;
+            public float NextRetryTime;
         }
     }
 }
